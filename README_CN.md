@@ -50,7 +50,7 @@ from third_party.experiment_launcher.py_codes.experiment_launcher import cmake_b
 | `resolve_config_path(path_or_name,config_directory)` | 按名字或路径找到配置文件。只给名字时在`config_directory`里找，可以省略`.json` |
 | `resolve_project_path(path,project_root)` | 展开`~`，相对路径接在`project_root`后面 |
 | `load_experiment_config(config_path,*,required_keys=(),optional_keys=None,path_keys=(),project_root=None)` | 读取配置，返回`ExperimentConfig`，其中`slurm`是资源（顶层是列表时为`None`），`tasks`是task列表。每个task必须有`required_keys`中的参数；`optional_keys`不为`None`时，出现两者之外的参数就报错，用来发现拼错的参数名。`path_keys`中的参数是路径或路径列表，相对路径接在`project_root`后面 |
-| `cmake_build_and_install(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True)` | 配置、编译并安装一个CMake项目。`run`接受一个参数列表并运行它。`configure_once`为`True`时，已经配置过就不再重新配置 |
+| `cmake_build_and_install(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True)` | 配置、编译并安装一个CMake项目。`run`接受一个参数列表并运行它。`configure_once`为`True`时，已经配置过就不再重新配置。安装时用`--prefix`指定目录，所以没有重新配置时也会装到`install_path` |
 | `job_command_from_argv(argv=None,remove=("--submit",),append=("--skip-build",))` | 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，去掉`remove`中的参数，补上`append`中还没有的参数 |
 | `submit_slurm_job(command,slurm,*,job_name,output_path,account=None,environment=None,sbatch_options=(),dry_run=False)` | 把命令提交成单节点、单任务的作业，返回作业号。作业用`srun --cpu-bind=cores`运行命令，继承提交时的环境变量和当前目录。`environment`中的环境变量在运行前设置，`sbatch_options`是额外的sbatch选项。`output_path`是作业日志，可以用`%x`（作业名）和`%j`（作业号）。`dry_run`为`True`时不提交，返回sbatch命令 |
 

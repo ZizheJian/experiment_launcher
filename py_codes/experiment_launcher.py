@@ -99,13 +99,13 @@ def load_experiment_config(config_path,*,required_keys=(),optional_keys=None,pat
     return ExperimentConfig(slurm,prepared_tasks)
 
 # 用CMake配置、编译并安装一个项目。run接受一个参数列表并运行它，例如lambda command:run_command(command,silent=True)。
-# configure_once为True时，build_path里已经有CMakeCache.txt就不再重新配置
+# configure_once为True时，build_path里已经有CMakeCache.txt就不再重新配置。安装时用--prefix指定目录，所以即使没有重新配置，也会装到install_path
 def cmake_build_and_install(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True):
     os.makedirs(build_path,exist_ok=True)
     if not configure_once or not os.path.exists(os.path.join(build_path,"CMakeCache.txt")):
         run(["cmake","-S",source_path,"-B",build_path,f"-DCMAKE_INSTALL_PREFIX={install_path}",*options])
     run(["cmake","--build",build_path,"--parallel",str(parallel)])
-    run(["cmake","--install",build_path])
+    run(["cmake","--install",build_path,"--prefix",install_path])
 
 # 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，去掉remove中的参数，补上append中还没有的参数。
 # 例如在登录节点上运行python3 t1.py exp --submit，作业里运行python -u /path/t1.py exp --skip-build
