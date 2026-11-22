@@ -1,0 +1,114 @@
+import json,os,shlex,shutil,subprocess,sys,tempfile,unittest
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),"py_codes"))
+from experiment_launcher import ExperimentConfig,cmake_build_and_install,job_command_from_argv,load_experiment_config,resolve_config_path,resolve_project_path,submit_slurm_job
+
+slurm={"partition":"shared","cpus":64,"time":"00:15:00"}
+
+class ConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.directory=tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.directory)
+
+    def write(self,name,document):
+        path=os.path.join(self.directory,name)
+        with open(path,"w",encoding="utf-8") as config_file:
+            json.dump(document,config_file)
+        return path
+
+    def test_resolve_config_path(self):
+        path=self.write("exp.json",[{"name":"a"}])
+        self.assertEqual(resolve_config_path("exp",self.directory),path)
+        self.assertEqual(resolve_config_path("exp.json",self.directory),path)
+        self.assertEqual(resolve_config_path(path,"/nonexistent"),path)
+        with self.assertRaises(FileNotFoundError):
+            resolve_config_path("missing",self.directory)
+
+    def test_resolve_project_path(self):
+        self.assertEqual(resolve_project_path("data/a.bin","/root"),"/root/data/a.bin")
+        self.assertEqual(resolve_project_path("/abs/a.bin","/root"),"/abs/a.bin")
+        self.assertEqual(resolve_project_path("~/a.bin","/root"),os.path.expanduser("~/a.bin"))
+
+    def test_list_and_object_forms(self):
+        tasks=[{"name":"a","data_path":"data/a.bin","csv_path":None,"data_list":["x","/y"]}]
+        config=load_experiment_config(self.write("list.json",tasks),required_keys=("name",),path_keys=("data_path","csv_path","data_list"),project_root="/root")
+        self.assertIsNone(config.slurm)
+        self.assertEqual(config.tasks,[{"name":"a","data_path":"/root/data/a.bin","csv_path":None,"data_list":["/root/x","/y"]}])
+        config=load_experiment_config(self.write("object.json",{"slurm":slurm,"tasks":tasks}))
+        self.assertEqual(config,ExperimentConfig(slurm,tasks))
+        config=load_experiment_config(self.write("no_slurm.json",{"tasks":tasks}))
+        self.assertIsNone(config.slurm)
+
+    def test_task_checks(self):
+        with self.assertRaisesRegex(ValueError,"缺少参数：data_path"):
+            load_experiment_config(self.write("a.json",[{"name":"a"}]),required_keys=("name","data_path"))
+        with self.assertRaisesRegex(ValueError,"不认识的参数：typo"):
+            load_experiment_config(self.write("b.json",[{"name":"a","typo":1}]),required_keys=("name",),optional_keys=("csv_path",))
+        load_experiment_config(self.write("c.json",[{"name":"a","anything":1}]),required_keys=("name",))
+        with self.assertRaises(ValueError):
+            load_experiment_config(self.write("d.json",[]))
+        with self.assertRaises(TypeError):
+            load_experiment_config(self.write("e.json",[1]))
+        with self.assertRaises(ValueError):
+            load_experiment_config(self.write("f.json",{"slurm":slurm}))
+        with self.assertRaises(ValueError):
+            load_experiment_config(self.write("g.json",{"tasks":[{}],"extra":1}))
+
+    def test_slurm_checks(self):
+        for bad in ({**slurm,"cpus":48},{**slurm,"cpus":0},{**slurm,"cpus":True},{**slurm,"time":"15:00"},{**slurm,"mem":"10G"},{"partition":"shared","cpus":64},{**slurm,"exclusive":"yes"}):
+            with self.assertRaises(ValueError,msg=bad):
+                load_experiment_config(self.write("bad.json",{"slurm":bad,"tasks":[{}]}))
+        for good in ({**slurm,"time":"1-02:00:00"},{**slurm,"cpus":1,"exclusive":True,"account":"abc"}):
+            load_experiment_config(self.write("good.json",{"slurm":good,"tasks":[{}]}))
+
+class CommandTest(unittest.TestCase):
+    def test_job_command_from_argv(self):
+        command=job_command_from_argv(["t1.py","exp","--submit","--install-dir","install_a"])
+        self.assertEqual(command,[sys.executable,"-u",os.path.abspath("t1.py"),"exp","--install-dir","install_a","--skip-build"])
+        command=job_command_from_argv(["t1.py","exp","--skip-build","--submit"])
+        self.assertEqual(command[3:],["exp","--skip-build"])
+
+    def test_submit_dry_run(self):
+        command=submit_slurm_job(["python","t1.py","my exp"],{**slurm,"exclusive":True},job_name="exp",output_path="logs/%x-%j.out",account="acct",environment={"OMP_PLACES":"cores"},sbatch_options=["--hint=nomultithread"],dry_run=True)
+        self.assertEqual(command[:11],["sbatch","--parsable","--account=acct","--partition=shared","--nodes=1","--ntasks=1","--cpus-per-task=64","--time=00:15:00","--job-name=exp","--output=logs/%x-%j.out","--exclusive"])
+        self.assertEqual(command[11],"--hint=nomultithread")
+        script=command[12].removeprefix("--wrap=")
+        self.assertEqual(script.splitlines()[0],"export OMP_PLACES=cores")
+        self.assertEqual(shlex.split(script.splitlines()[1]),["srun","--ntasks=1","--cpus-per-task=64","--cpu-bind=cores","python","t1.py","my exp"])
+        command=submit_slurm_job(["x"],{**slurm,"account":"from_config"},job_name="exp",output_path="o",account="acct",dry_run=True)
+        self.assertIn("--account=from_config",command)
+        with self.assertRaises(ValueError):
+            submit_slurm_job(["x"],slurm,job_name="exp",output_path="o",dry_run=True)
+
+    @unittest.skipIf(shutil.which("cmake") is None,"没有cmake")
+    def test_cmake_build_and_install(self):
+        directory=tempfile.mkdtemp()
+        try:
+            source_path=os.path.join(directory,"source")
+            os.makedirs(source_path)
+            with open(os.path.join(source_path,"CMakeLists.txt"),"w") as cmake_file:
+                cmake_file.write("cmake_minimum_required(VERSION 3.10)\nproject(t NONE)\ninstall(FILES CMakeLists.txt DESTINATION share)\n")
+            commands=[]
+            def run(command):
+                commands.append(command)
+                subprocess.run(command,check=True,stdout=subprocess.DEVNULL)
+            build_path=os.path.join(directory,"build")
+            install_path=os.path.join(directory,"install")
+            cmake_build_and_install(run,source_path,build_path,install_path,["-DX=1"],parallel=2)
+            self.assertTrue(os.path.isfile(os.path.join(install_path,"share/CMakeLists.txt")))
+            self.assertEqual(commands[0],["cmake","-S",source_path,"-B",build_path,f"-DCMAKE_INSTALL_PREFIX={install_path}","-DX=1"])
+            self.assertEqual(commands[1],["cmake","--build",build_path,"--parallel","2"])
+            commands.clear()
+            cmake_build_and_install(run,source_path,build_path,install_path)
+            self.assertEqual([command[1] for command in commands],["--build","--install"])
+            commands.clear()
+            other_install_path=os.path.join(directory,"install_other")
+            cmake_build_and_install(run,source_path,build_path,other_install_path,configure_once=False)
+            self.assertEqual(len(commands),3)
+            self.assertTrue(os.path.isfile(os.path.join(other_install_path,"share/CMakeLists.txt")))
+        finally:
+            shutil.rmtree(directory)
+
+if __name__=="__main__":
+    unittest.main()
