@@ -7,11 +7,13 @@ from dataclasses import dataclass
 slurm_keys={"account","partition","cpus","time","exclusive"}
 time_pattern=re.compile(r"(\d+-)?\d{1,2}:\d{2}:\d{2}")
 
-# 读出的配置。slurm是配置里的Slurm资源，配置文件顶层是task列表时为None；tasks是task列表
+# 读出的配置。slurm是配置里的Slurm资源，配置文件顶层是task列表时为None；tasks是task列表；
+# install_dir是安装目录的绝对路径，配置里没写时为project_root/install，没给project_root时为None
 @dataclass
 class ExperimentConfig:
     slurm:dict|None
     tasks:list
+    install_dir:str|None=None
 
 # 按名字或路径找到配置文件。只给名字时在config_directory里找，可以省略.json；带目录的路径按当前目录解析
 def resolve_config_path(path_or_name,config_directory):
@@ -50,23 +52,43 @@ def check_slurm(slurm,config_path):
     if "exclusive" in slurm and not isinstance(slurm["exclusive"],bool):
         raise ValueError(f"{config_path}的slurm.exclusive必须是true或false")
 
-# 读取配置文件。顶层可以是task列表，也可以是{"slurm":{...},"tasks":[...]}。
+# 安装目录：install_dir为None时是project_root/install；写了别的目录时不能放在project_root/install里面，那里放着依赖库
+def resolve_install_dir(install_dir,project_root):
+    default_install_dir=os.path.realpath(os.path.join(project_root,"install"))
+    if install_dir is None:
+        return default_install_dir
+    if not isinstance(install_dir,str) or not install_dir:
+        raise ValueError("install_dir必须是非空字符串")
+    resolved_install_dir=os.path.realpath(resolve_project_path(install_dir,project_root))
+    if resolved_install_dir!=default_install_dir and resolved_install_dir.startswith(default_install_dir+os.sep):
+        raise ValueError(f"install_dir不能放在{default_install_dir}里面，那里放着依赖库：{resolved_install_dir}")
+    return resolved_install_dir
+
+# 读取配置文件。顶层可以是task列表，也可以是{"install_dir":"...","slurm":{...},"tasks":[...]}，其中install_dir和slurm可以不写。
 # 每个task必须有required_keys中的参数；optional_keys不为None时，task里出现两者之外的参数就报错。
 # path_keys中的参数是路径，值可以是字符串或字符串列表，相对路径接在project_root后面
 def load_experiment_config(config_path,*,required_keys=(),optional_keys=None,path_keys=(),project_root=None):
     with open(config_path,encoding="utf-8") as config_file:
         document=json.load(config_file)
     slurm=None
+    install_dir=None
     if isinstance(document,dict):
-        unknown_keys=sorted(set(document)-{"slurm","tasks"})
+        unknown_keys=sorted(set(document)-{"install_dir","slurm","tasks"})
         if unknown_keys or "tasks" not in document:
-            raise ValueError(f"{config_path}顶层是object时只能有slurm和tasks，且必须有tasks")
+            raise ValueError(f"{config_path}顶层是object时只能有install_dir、slurm和tasks，且必须有tasks")
         if "slurm" in document:
             slurm=document["slurm"]
             check_slurm(slurm,config_path)
+        install_dir=document.get("install_dir")
         tasks=document["tasks"]
     else:
         tasks=document
+    if install_dir is not None and project_root is None:
+        raise ValueError(f"{config_path}写了install_dir，读取时必须给project_root")
+    try:
+        install_dir=None if project_root is None else resolve_install_dir(install_dir,project_root)
+    except ValueError as error:
+        raise ValueError(f"{config_path}的{error}") from None
     if not isinstance(tasks,list):
         raise TypeError(f"{config_path}的task列表必须是list")
     if not tasks:
@@ -96,24 +118,31 @@ def load_experiment_config(config_path,*,required_keys=(),optional_keys=None,pat
             elif value is not None:
                 raise TypeError(f"{config_path}的task {task_name}的{key}必须是路径或路径列表")
         prepared_tasks.append(task)
-    return ExperimentConfig(slurm,prepared_tasks)
+    return ExperimentConfig(slurm,prepared_tasks,install_dir)
 
-# 用CMake配置、编译并安装一个项目。run接受一个参数列表并运行它，例如lambda command:run_command(command,silent=True)。
-# configure_once为True时，build_path里已经有CMakeCache.txt就不再重新配置。安装时用--prefix指定目录，所以即使没有重新配置，也会装到install_path
-def cmake_build_and_install(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True):
+# 用CMake配置并编译一个项目，不安装。run接受一个参数列表并运行它，例如lambda command:run_command(command,silent=True)。
+# 配置时把默认安装目录设为install_path，以后直接运行cmake --install build_path就装到那里。
+# configure_once为True时，build_path里已经有CMakeCache.txt就不再重新配置
+def cmake_build(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True):
     os.makedirs(build_path,exist_ok=True)
     if not configure_once or not os.path.exists(os.path.join(build_path,"CMakeCache.txt")):
         run(["cmake","-S",source_path,"-B",build_path,f"-DCMAKE_INSTALL_PREFIX={install_path}",*options])
     run(["cmake","--build",build_path,"--parallel",str(parallel)])
+
+# 把build_path里编译好的程序装到install_path。用--prefix指定目录，所以不受配置时默认安装目录的影响
+def cmake_install(run,build_path,install_path):
     run(["cmake","--install",build_path,"--prefix",install_path])
 
-# 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，去掉remove中的参数，补上append中还没有的参数。
-# 例如在登录节点上运行python3 t1.py exp --submit，作业里运行python -u /path/t1.py exp --skip-build
-def job_command_from_argv(argv=None,remove=("--submit",),append=("--skip-build",)):
+# 配置、编译并安装一个项目，用于依赖库
+def cmake_build_and_install(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True):
+    cmake_build(run,source_path,build_path,install_path,options,parallel,configure_once)
+    cmake_install(run,build_path,install_path)
+
+# 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，只去掉remove中的参数。
+# 例如在登录节点上运行python3 t1.py exp --no-build --submit，作业里运行python -u /path/t1.py exp --no-build
+def job_command_from_argv(argv=None,remove=("--submit",)):
     argv=sys.argv if argv is None else argv
-    arguments=[argument for argument in argv[1:] if argument not in remove]
-    arguments+=[argument for argument in append if argument not in arguments]
-    return [sys.executable,"-u",os.path.abspath(argv[0]),*arguments]
+    return [sys.executable,"-u",os.path.abspath(argv[0]),*(argument for argument in argv[1:] if argument not in remove)]
 
 # 把command提交成一个单节点、单任务的Slurm作业，返回作业号。slurm是配置里的资源，account是项目默认的账户，slurm中有account时以slurm为准。
 # 作业用srun运行命令并把线程绑到核上；environment中的环境变量在运行前设置；sbatch_options是额外的sbatch选项。
