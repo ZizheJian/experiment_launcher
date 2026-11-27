@@ -6,15 +6,17 @@
 
 ## Config format
 
-The top level of a config can be a task list, meaning the experiment runs directly on the current machine:
+The top level of a config is an object. `tasks` is the task list, and it stays a list even when there is only one task:
 
 ```json
-[
-  {"name":"pb0","data_path":"data/pb0.f00001","eb_list":[0.001]}
-]
+{
+  "tasks":[
+    {"name":"pb0","data_path":"data/pb0.f00001","eb_list":[0.001]}
+  ]
+}
 ```
 
-An experiment that is submitted as a Slurm job uses an object at the top level, keeping the resources next to the tasks:
+An experiment that is submitted as a Slurm job also gives its resources under `slurm`:
 
 ```json
 {
@@ -33,11 +35,10 @@ Parameters allowed in `slurm`:
 | `cpus` | Number of CPUs, required, must be a power of 2 |
 | `time` | Time limit, required, written as `HH:MM:SS` or `D-HH:MM:SS` |
 | `account` | Account; when omitted, the default account given by the project script is used |
-| `exclusive` | `true` reserves the whole node, for example for timing experiments |
 
-Memory comes with the CPUs and is not requested separately, so a memory parameter raises an error. Estimate the time limit from earlier runs and keep it short.
+Memory comes with the CPUs and is not requested separately, so a memory parameter raises an error. A job that needs the whole node uses the `wholenode` partition, or requests 128 CPUs in `shared`. Both are charged for 128 CPUs. Estimate the time limit from earlier runs and keep it short.
 
-An object at the top level may also give `install_dir`, the install directory whose programs the experiment uses, for example `"install_dir":"install_fig8"`. A relative path starts from the project root, and the default is `install`. Any other directory must lie outside `install`, which holds the dependencies. Configs that give the same directory share one copy of the programs.
+The top level may also give `install_dir`, the install directory whose programs the experiment uses, for example `"install_dir":"install_fig8"`. A relative path starts from the project root, and the default is `install`. Any other directory must lie outside `install`, which holds the dependencies. Configs that give the same directory share one copy of the programs.
 
 ## Functions
 
@@ -49,11 +50,11 @@ from third_party.experiment_launcher.py_codes.experiment_launcher import cmake_b
 
 | Function | Purpose |
 |---|---|
-| `resolve_config_path(path_or_name,config_directory)` | Finds a config by name or path. A bare name is looked up in `config_directory`, and `.json` can be omitted |
+| `resolve_config_path(path_or_name,config_directory)` | Finds a config file. An argument without a directory is a config name in `config_directory`, and `.json` can be omitted. An argument with a directory is a file path, resolved against the current directory and used as given |
 | `resolve_project_path(path,project_root)` | Expands `~` and joins relative paths to `project_root` |
-| `load_experiment_config(config_path,*,required_keys=(),optional_keys=None,path_keys=(),project_root=None)` | Reads a config and returns an `ExperimentConfig` whose `slurm` holds the resources (`None` when the top level is a list), whose `tasks` holds the task list, and whose `install_dir` is the absolute install directory (`None` without `project_root`). Every task must have the `required_keys`. When `optional_keys` is not `None`, any other parameter raises an error, which catches misspelled names. Parameters in `path_keys` are paths or lists of paths, and relative ones are joined to `project_root` |
+| `load_experiment_config(config_path,*,required_keys=(),optional_keys=(),path_keys=(),project_root)` | Reads a config and returns an `ExperimentConfig` whose `slurm` holds the resources (`None` when not given), whose `tasks` holds the task list, and whose `install_dir` is the absolute install directory. Every task must have the `required_keys`, and any parameter outside `required_keys` and `optional_keys` raises an error, which catches misspelled names. Parameters in `path_keys` are paths or lists of paths, and relative ones are joined to `project_root` |
 | `resolve_install_dir(install_dir,project_root)` | The absolute install directory: `project_root/install` when `install_dir` is `None`. Another directory inside `install` raises an error |
-| `cmake_build(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True)` | Configures and builds a CMake project without installing it. `run` takes an argument list and runs it. Configuration sets the default install directory to `install_path`. With `configure_once`, a project that is already configured is not configured again |
+| `cmake_build(run,source_path,build_path,install_path,options=(),parallel=8)` | Configures and builds a CMake project without installing it. `run` takes an argument list and runs it. Configuration sets the default install directory to `install_path`. The project is configured on every call, so changed values in `options` take effect. An option given before but left out now stays in `CMakeCache.txt` |
 | `cmake_install(run,build_path,install_path)` | Installs the programs built in `build_path` into `install_path`, passing `--prefix` |
 | `cmake_build_and_install(...)` | Calls `cmake_build` and then `cmake_install`, with the same arguments as `cmake_build`; used for dependencies |
 | `job_command_from_argv(argv=None,remove=("--submit",))` | The command a job runs: the current script under the current Python with the same arguments, minus those in `remove` |

@@ -4,20 +4,18 @@ from dataclasses import dataclass
 # 实验启动脚本（各项目的t1）共用的部分：找到并读取JSON配置、编译CMake项目、把实验提交成Slurm作业。
 # 拼压缩器命令、解析输出、写哪些CSV列、清理哪些文件都由各项目自己决定。
 
-slurm_keys={"account","partition","cpus","time","exclusive"}
+slurm_keys={"account","partition","cpus","time"}
 time_pattern=re.compile(r"(\d+-)?\d{1,2}:\d{2}:\d{2}")
 
-# 读出的配置。slurm是配置里的Slurm资源，配置文件顶层是task列表时为None；tasks是task列表；
-# install_dir是安装目录的绝对路径，配置里没写时为project_root/install，没给project_root时为None
+# 读出的配置。slurm是配置里的Slurm资源，没写时为None；tasks是task列表；install_dir是安装目录的绝对路径，配置里没写时为project_root/install
 @dataclass
 class ExperimentConfig:
     slurm:dict|None
     tasks:list
-    install_dir:str|None=None
+    install_dir:str
 
-# 按名字或路径找到配置文件。只给名字时在config_directory里找，可以省略.json；带目录的路径按当前目录解析
+# 找到配置文件。不带目录的参数是configs里的配置名，可以省略.json；带目录的参数是文件路径，按当前目录解析，原样使用
 def resolve_config_path(path_or_name,config_directory):
-    path_or_name=os.path.expanduser(str(path_or_name))
     if os.path.isabs(path_or_name) or os.path.dirname(path_or_name):
         config_path=os.path.abspath(path_or_name)
     else:
@@ -49,8 +47,6 @@ def check_slurm(slurm,config_path):
     for key in ("account","partition"):
         if key in slurm and (not isinstance(slurm[key],str) or not slurm[key]):
             raise ValueError(f"{config_path}的slurm.{key}必须是非空字符串")
-    if "exclusive" in slurm and not isinstance(slurm["exclusive"],bool):
-        raise ValueError(f"{config_path}的slurm.exclusive必须是true或false")
 
 # 安装目录：install_dir为None时是project_root/install；写了别的目录时不能放在project_root/install里面，那里放着依赖库
 def resolve_install_dir(install_dir,project_root):
@@ -60,43 +56,31 @@ def resolve_install_dir(install_dir,project_root):
     if not isinstance(install_dir,str) or not install_dir:
         raise ValueError("install_dir必须是非空字符串")
     resolved_install_dir=os.path.realpath(resolve_project_path(install_dir,project_root))
-    if resolved_install_dir!=default_install_dir and resolved_install_dir.startswith(default_install_dir+os.sep):
+    if resolved_install_dir.startswith(default_install_dir+os.sep):
         raise ValueError(f"install_dir不能放在{default_install_dir}里面，那里放着依赖库：{resolved_install_dir}")
     return resolved_install_dir
 
-# 读取配置文件。顶层可以是task列表，也可以是{"install_dir":"...","slurm":{...},"tasks":[...]}，其中install_dir和slurm可以不写。
-# 每个task必须有required_keys中的参数；optional_keys不为None时，task里出现两者之外的参数就报错。
+# 读取配置文件。顶层是{"install_dir":"...","slurm":{...},"tasks":[...]}，其中install_dir和slurm可以不写，只有一个task时tasks也是列表。
+# 每个task必须有required_keys中的参数，出现required_keys和optional_keys之外的参数就报错，用来发现拼错的参数名。
 # path_keys中的参数是路径，值可以是字符串或字符串列表，相对路径接在project_root后面
-def load_experiment_config(config_path,*,required_keys=(),optional_keys=None,path_keys=(),project_root=None):
+def load_experiment_config(config_path,*,required_keys=(),optional_keys=(),path_keys=(),project_root):
     with open(config_path,encoding="utf-8") as config_file:
         document=json.load(config_file)
-    slurm=None
-    install_dir=None
-    if isinstance(document,dict):
-        unknown_keys=sorted(set(document)-{"install_dir","slurm","tasks"})
-        if unknown_keys or "tasks" not in document:
-            raise ValueError(f"{config_path}顶层是object时只能有install_dir、slurm和tasks，且必须有tasks")
-        if "slurm" in document:
-            slurm=document["slurm"]
-            check_slurm(slurm,config_path)
-        install_dir=document.get("install_dir")
-        tasks=document["tasks"]
-    else:
-        tasks=document
-    if install_dir is not None and project_root is None:
-        raise ValueError(f"{config_path}写了install_dir，读取时必须给project_root")
-    try:
-        install_dir=None if project_root is None else resolve_install_dir(install_dir,project_root)
-    except ValueError as error:
-        raise ValueError(f"{config_path}的{error}") from None
+    if not isinstance(document,dict):
+        raise TypeError(f"{config_path}的顶层必须是object，task写在tasks列表里")
+    unknown_keys=sorted(set(document)-{"install_dir","slurm","tasks"})
+    if unknown_keys or "tasks" not in document:
+        raise ValueError(f"{config_path}的顶层只能有install_dir、slurm和tasks，且必须有tasks")
+    slurm=document.get("slurm")
+    if "slurm" in document:
+        check_slurm(slurm,config_path)
+    install_dir=resolve_install_dir(document.get("install_dir"),project_root)
+    tasks=document["tasks"]
     if not isinstance(tasks,list):
-        raise TypeError(f"{config_path}的task列表必须是list")
+        raise TypeError(f"{config_path}的tasks必须是list")
     if not tasks:
         raise ValueError(f"{config_path}中没有task")
-    if path_keys and project_root is None:
-        raise ValueError("给了path_keys时必须给project_root")
-    allowed_keys=None if optional_keys is None else set(required_keys)|set(optional_keys)
-    prepared_tasks=[]
+    allowed_keys=set(required_keys)|set(optional_keys)
     for task_id,task in enumerate(tasks):
         if not isinstance(task,dict):
             raise TypeError(f"{config_path}的第{task_id}个task必须是object")
@@ -104,11 +88,9 @@ def load_experiment_config(config_path,*,required_keys=(),optional_keys=None,pat
         missing_keys=[key for key in required_keys if key not in task]
         if missing_keys:
             raise ValueError(f"{config_path}的task {task_name}缺少参数：{','.join(missing_keys)}")
-        if allowed_keys is not None:
-            unknown_keys=sorted(set(task)-allowed_keys)
-            if unknown_keys:
-                raise ValueError(f"{config_path}的task {task_name}有不认识的参数：{','.join(unknown_keys)}")
-        task=dict(task)
+        unknown_keys=sorted(set(task)-allowed_keys)
+        if unknown_keys:
+            raise ValueError(f"{config_path}的task {task_name}有不认识的参数：{','.join(unknown_keys)}")
         for key in path_keys:
             value=task.get(key)
             if isinstance(value,str):
@@ -117,16 +99,13 @@ def load_experiment_config(config_path,*,required_keys=(),optional_keys=None,pat
                 task[key]=[resolve_project_path(path,project_root) for path in value]
             elif value is not None:
                 raise TypeError(f"{config_path}的task {task_name}的{key}必须是路径或路径列表")
-        prepared_tasks.append(task)
-    return ExperimentConfig(slurm,prepared_tasks,install_dir)
+    return ExperimentConfig(slurm,tasks,install_dir)
 
 # 用CMake配置并编译一个项目，不安装。run接受一个参数列表并运行它，例如lambda command:run_command(command,silent=True)。
 # 配置时把默认安装目录设为install_path，以后直接运行cmake --install build_path就装到那里。
-# configure_once为True时，build_path里已经有CMakeCache.txt就不再重新配置
-def cmake_build(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True):
-    os.makedirs(build_path,exist_ok=True)
-    if not configure_once or not os.path.exists(os.path.join(build_path,"CMakeCache.txt")):
-        run(["cmake","-S",source_path,"-B",build_path,f"-DCMAKE_INSTALL_PREFIX={install_path}",*options])
+# 每次都重新配置，所以options里的值改了就会生效。以前给过、这次没给的选项仍留在CMakeCache.txt里
+def cmake_build(run,source_path,build_path,install_path,options=(),parallel=8):
+    run(["cmake","-S",source_path,"-B",build_path,f"-DCMAKE_INSTALL_PREFIX={install_path}",*options])
     run(["cmake","--build",build_path,"--parallel",str(parallel)])
 
 # 把build_path里编译好的程序装到install_path。用--prefix指定目录，所以不受配置时默认安装目录的影响
@@ -134,8 +113,8 @@ def cmake_install(run,build_path,install_path):
     run(["cmake","--install",build_path,"--prefix",install_path])
 
 # 配置、编译并安装一个项目，用于依赖库
-def cmake_build_and_install(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True):
-    cmake_build(run,source_path,build_path,install_path,options,parallel,configure_once)
+def cmake_build_and_install(run,source_path,build_path,install_path,options=(),parallel=8):
+    cmake_build(run,source_path,build_path,install_path,options,parallel)
     cmake_install(run,build_path,install_path)
 
 # 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，只去掉remove中的参数。
@@ -158,10 +137,7 @@ def submit_slurm_job(command,slurm,*,job_name,output_path,account=None,environme
             raise ValueError(f"环境变量名不合法：{name}")
     script="".join(f"export {name}={shlex.quote(str(value))}\n" for name,value in (environment or {}).items())
     script+=shlex.join(["srun","--ntasks=1",f"--cpus-per-task={slurm['cpus']}","--cpu-bind=cores",*map(str,command)])
-    sbatch_command=["sbatch","--parsable",f"--account={account}",f"--partition={slurm['partition']}","--nodes=1","--ntasks=1",f"--cpus-per-task={slurm['cpus']}",f"--time={slurm['time']}",f"--job-name={job_name}",f"--output={output_path}"]
-    if slurm.get("exclusive",False):
-        sbatch_command.append("--exclusive")
-    sbatch_command+=[*sbatch_options,f"--wrap={script}"]
+    sbatch_command=["sbatch","--parsable",f"--account={account}",f"--partition={slurm['partition']}","--nodes=1","--ntasks=1",f"--cpus-per-task={slurm['cpus']}",f"--time={slurm['time']}",f"--job-name={job_name}",f"--output={output_path}",*sbatch_options,f"--wrap={script}"]
     if dry_run:
         return sbatch_command
     output_directory=os.path.dirname(output_path)

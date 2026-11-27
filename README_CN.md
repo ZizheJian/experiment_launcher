@@ -6,15 +6,17 @@
 
 ## 配置文件格式
 
-配置文件的顶层可以是task列表，表示这个实验在当前机器上直接运行：
+配置文件的顶层是object，`tasks`是task列表，只有一个task时也写成列表：
 
 ```json
-[
-  {"name":"pb0","data_path":"data/pb0.f00001","eb_list":[0.001]}
-]
+{
+  "tasks":[
+    {"name":"pb0","data_path":"data/pb0.f00001","eb_list":[0.001]}
+  ]
+}
 ```
 
-需要提交成Slurm作业的实验，在顶层写成object，把资源和task写在一起：
+需要提交成Slurm作业的实验，再在`slurm`里写上资源：
 
 ```json
 {
@@ -33,11 +35,10 @@
 | `cpus` | CPU数，必须写，而且必须是2的幂 |
 | `time` | 时长，必须写，格式为`HH:MM:SS`或`D-HH:MM:SS` |
 | `account` | 账户，不写时用项目脚本给的默认账户 |
-| `exclusive` | 为`true`时独占整个节点，例如计时实验 |
 
-内存按CPU数分配，不单独申请，所以写内存参数会报错。时长应根据以往实验的耗时估计，尽量短。
+内存按CPU数分配，不单独申请，所以写内存参数会报错。需要独占整个节点时，用`wholenode`分区，或者在`shared`分区申请128个CPU，两者都按128个CPU计费。时长应根据以往实验的耗时估计，尽量短。
 
-顶层是object时还可以写`install_dir`，指定这个实验用哪个安装目录里的程序，例如`"install_dir":"install_fig8"`。相对路径从项目根目录算起，不写时是`install`。写了别的目录时不能放在`install`里面，那里放着依赖库。几个配置写同一个目录，就共用同一份程序。
+顶层还可以写`install_dir`，指定这个实验用哪个安装目录里的程序，例如`"install_dir":"install_fig8"`。相对路径从项目根目录算起，不写时是`install`。写了别的目录时不能放在`install`里面，那里放着依赖库。几个配置写同一个目录，就共用同一份程序。
 
 ## 函数
 
@@ -49,11 +50,11 @@ from third_party.experiment_launcher.py_codes.experiment_launcher import cmake_b
 
 | 函数 | 用途 |
 |---|---|
-| `resolve_config_path(path_or_name,config_directory)` | 按名字或路径找到配置文件。只给名字时在`config_directory`里找，可以省略`.json` |
+| `resolve_config_path(path_or_name,config_directory)` | 找到配置文件。不带目录的参数是`config_directory`里的配置名，可以省略`.json`；带目录的参数是文件路径，按当前目录解析，原样使用 |
 | `resolve_project_path(path,project_root)` | 展开`~`，相对路径接在`project_root`后面 |
-| `load_experiment_config(config_path,*,required_keys=(),optional_keys=None,path_keys=(),project_root=None)` | 读取配置，返回`ExperimentConfig`，其中`slurm`是资源（顶层是列表时为`None`），`tasks`是task列表，`install_dir`是安装目录的绝对路径（没给`project_root`时为`None`）。每个task必须有`required_keys`中的参数；`optional_keys`不为`None`时，出现两者之外的参数就报错，用来发现拼错的参数名。`path_keys`中的参数是路径或路径列表，相对路径接在`project_root`后面 |
+| `load_experiment_config(config_path,*,required_keys=(),optional_keys=(),path_keys=(),project_root)` | 读取配置，返回`ExperimentConfig`，其中`slurm`是资源（没写时为`None`），`tasks`是task列表，`install_dir`是安装目录的绝对路径。每个task必须有`required_keys`中的参数，出现`required_keys`和`optional_keys`之外的参数就报错，用来发现拼错的参数名。`path_keys`中的参数是路径或路径列表，相对路径接在`project_root`后面 |
 | `resolve_install_dir(install_dir,project_root)` | 安装目录的绝对路径。`install_dir`为`None`时是`project_root/install`，放在`install`里面的其他目录会报错 |
-| `cmake_build(run,source_path,build_path,install_path,options=(),parallel=8,configure_once=True)` | 配置并编译一个CMake项目，不安装。`run`接受一个参数列表并运行它。配置时把默认安装目录设为`install_path`。`configure_once`为`True`时，已经配置过就不再重新配置 |
+| `cmake_build(run,source_path,build_path,install_path,options=(),parallel=8)` | 配置并编译一个CMake项目，不安装。`run`接受一个参数列表并运行它。配置时把默认安装目录设为`install_path`。每次都重新配置，所以`options`里的值改了就会生效。以前给过、这次没给的选项仍留在`CMakeCache.txt`里 |
 | `cmake_install(run,build_path,install_path)` | 把`build_path`里编译好的程序装到`install_path`，用`--prefix`指定目录 |
 | `cmake_build_and_install(...)` | 依次调用`cmake_build`和`cmake_install`，参数和`cmake_build`相同，用于依赖库 |
 | `job_command_from_argv(argv=None,remove=("--submit",))` | 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，只去掉`remove`中的参数 |

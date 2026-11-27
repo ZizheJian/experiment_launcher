@@ -18,7 +18,7 @@ class ConfigTest(unittest.TestCase):
         return path
 
     def test_resolve_config_path(self):
-        path=self.write("exp.json",[{"name":"a"}])
+        path=self.write("exp.json",{"tasks":[{"name":"a"}]})
         self.assertEqual(resolve_config_path("exp",self.directory),path)
         self.assertEqual(resolve_config_path("exp.json",self.directory),path)
         self.assertEqual(resolve_config_path(path,"/nonexistent"),path)
@@ -30,19 +30,22 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(resolve_project_path("/abs/a.bin","/root"),"/abs/a.bin")
         self.assertEqual(resolve_project_path("~/a.bin","/root"),os.path.expanduser("~/a.bin"))
 
-    def test_list_and_object_forms(self):
+    def test_object_form(self):
         tasks=[{"name":"a","data_path":"data/a.bin","csv_path":None,"data_list":["x","/y"]}]
-        config=load_experiment_config(self.write("list.json",tasks),required_keys=("name",),path_keys=("data_path","csv_path","data_list"),project_root="/root")
+        root=os.path.realpath(self.directory)
+        config=load_experiment_config(self.write("plain.json",{"tasks":tasks}),required_keys=("name",),optional_keys=("data_path","csv_path","data_list"),path_keys=("data_path","csv_path","data_list"),project_root="/root")
         self.assertIsNone(config.slurm)
         self.assertEqual(config.tasks,[{"name":"a","data_path":"/root/data/a.bin","csv_path":None,"data_list":["/root/x","/y"]}])
-        config=load_experiment_config(self.write("object.json",{"slurm":slurm,"tasks":tasks}))
-        self.assertEqual(config,ExperimentConfig(slurm,tasks))
-        config=load_experiment_config(self.write("no_slurm.json",{"tasks":tasks}))
-        self.assertIsNone(config.slurm)
+        config=load_experiment_config(self.write("slurm.json",{"slurm":slurm,"tasks":[{"name":"a"}]}),required_keys=("name",),project_root=root)
+        self.assertEqual(config,ExperimentConfig(slurm,[{"name":"a"}],os.path.join(root,"install")))
+        with self.assertRaisesRegex(TypeError,"顶层必须是object"):
+            load_experiment_config(self.write("list.json",[{"name":"a"}]),required_keys=("name",),project_root=root)
+        with self.assertRaises(TypeError):
+            load_experiment_config(self.write("null_slurm.json",{"slurm":None,"tasks":[{}]}),project_root=root)
 
     def test_install_dir(self):
         root=os.path.realpath(self.directory)
-        config=load_experiment_config(self.write("default.json",[{}]),project_root=root)
+        config=load_experiment_config(self.write("default.json",{"tasks":[{}]}),project_root=root)
         self.assertEqual(config.install_dir,os.path.join(root,"install"))
         config=load_experiment_config(self.write("other.json",{"install_dir":"install_fig8","tasks":[{}]}),project_root=root)
         self.assertEqual(config.install_dir,os.path.join(root,"install_fig8"))
@@ -50,31 +53,32 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.install_dir,os.path.join(root,"install"))
         with self.assertRaisesRegex(ValueError,"不能放在"):
             load_experiment_config(self.write("inside.json",{"install_dir":"install/fig8","tasks":[{}]}),project_root=root)
-        with self.assertRaises(ValueError):
-            load_experiment_config(self.write("no_root.json",{"install_dir":"install_fig8","tasks":[{}]}))
-        self.assertIsNone(load_experiment_config(self.write("plain.json",[{}])).install_dir)
+        with self.assertRaisesRegex(ValueError,"非空字符串"):
+            load_experiment_config(self.write("empty.json",{"install_dir":"","tasks":[{}]}),project_root=root)
 
     def test_task_checks(self):
+        root=os.path.realpath(self.directory)
         with self.assertRaisesRegex(ValueError,"缺少参数：data_path"):
-            load_experiment_config(self.write("a.json",[{"name":"a"}]),required_keys=("name","data_path"))
+            load_experiment_config(self.write("a.json",{"tasks":[{"name":"a"}]}),required_keys=("name","data_path"),project_root=root)
         with self.assertRaisesRegex(ValueError,"不认识的参数：typo"):
-            load_experiment_config(self.write("b.json",[{"name":"a","typo":1}]),required_keys=("name",),optional_keys=("csv_path",))
-        load_experiment_config(self.write("c.json",[{"name":"a","anything":1}]),required_keys=("name",))
+            load_experiment_config(self.write("b.json",{"tasks":[{"name":"a","typo":1}]}),required_keys=("name",),optional_keys=("csv_path",),project_root=root)
+        with self.assertRaisesRegex(ValueError,"不认识的参数：anything"):
+            load_experiment_config(self.write("c.json",{"tasks":[{"name":"a","anything":1}]}),required_keys=("name",),project_root=root)
         with self.assertRaises(ValueError):
-            load_experiment_config(self.write("d.json",[]))
+            load_experiment_config(self.write("d.json",{"tasks":[]}),project_root=root)
         with self.assertRaises(TypeError):
-            load_experiment_config(self.write("e.json",[1]))
+            load_experiment_config(self.write("e.json",{"tasks":[1]}),project_root=root)
         with self.assertRaises(ValueError):
-            load_experiment_config(self.write("f.json",{"slurm":slurm}))
+            load_experiment_config(self.write("f.json",{"slurm":slurm}),project_root=root)
         with self.assertRaises(ValueError):
-            load_experiment_config(self.write("g.json",{"tasks":[{}],"extra":1}))
+            load_experiment_config(self.write("g.json",{"tasks":[{}],"extra":1}),project_root=root)
 
     def test_slurm_checks(self):
-        for bad in ({**slurm,"cpus":48},{**slurm,"cpus":0},{**slurm,"cpus":True},{**slurm,"time":"15:00"},{**slurm,"mem":"10G"},{"partition":"shared","cpus":64},{**slurm,"exclusive":"yes"}):
+        for bad in ({**slurm,"cpus":48},{**slurm,"cpus":0},{**slurm,"cpus":True},{**slurm,"time":"15:00"},{**slurm,"mem":"10G"},{"partition":"shared","cpus":64},{**slurm,"exclusive":True}):
             with self.assertRaises(ValueError,msg=bad):
-                load_experiment_config(self.write("bad.json",{"slurm":bad,"tasks":[{}]}))
-        for good in ({**slurm,"time":"1-02:00:00"},{**slurm,"cpus":1,"exclusive":True,"account":"abc"}):
-            load_experiment_config(self.write("good.json",{"slurm":good,"tasks":[{}]}))
+                load_experiment_config(self.write("bad.json",{"slurm":bad,"tasks":[{}]}),project_root=self.directory)
+        for good in ({**slurm,"time":"1-02:00:00"},{**slurm,"cpus":1,"account":"abc"}):
+            load_experiment_config(self.write("good.json",{"slurm":good,"tasks":[{}]}),project_root=self.directory)
 
 class CommandTest(unittest.TestCase):
     def test_job_command_from_argv(self):
@@ -83,10 +87,10 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(job_command_from_argv(["t1.py","exp","--submit"])[3:],["exp"])
 
     def test_submit_dry_run(self):
-        command=submit_slurm_job(["python","t1.py","my exp"],{**slurm,"exclusive":True},job_name="exp",output_path="logs/%x-%j.out",account="acct",environment={"OMP_PLACES":"cores"},sbatch_options=["--hint=nomultithread"],dry_run=True)
-        self.assertEqual(command[:11],["sbatch","--parsable","--account=acct","--partition=shared","--nodes=1","--ntasks=1","--cpus-per-task=64","--time=00:15:00","--job-name=exp","--output=logs/%x-%j.out","--exclusive"])
-        self.assertEqual(command[11],"--hint=nomultithread")
-        script=command[12].removeprefix("--wrap=")
+        command=submit_slurm_job(["python","t1.py","my exp"],slurm,job_name="exp",output_path="logs/%x-%j.out",account="acct",environment={"OMP_PLACES":"cores"},sbatch_options=["--hint=nomultithread"],dry_run=True)
+        self.assertEqual(command[:10],["sbatch","--parsable","--account=acct","--partition=shared","--nodes=1","--ntasks=1","--cpus-per-task=64","--time=00:15:00","--job-name=exp","--output=logs/%x-%j.out"])
+        self.assertEqual(command[10],"--hint=nomultithread")
+        script=command[11].removeprefix("--wrap=")
         self.assertEqual(script.splitlines()[0],"export OMP_PLACES=cores")
         self.assertEqual(shlex.split(script.splitlines()[1]),["srun","--ntasks=1","--cpus-per-task=64","--cpu-bind=cores","python","t1.py","my exp"])
         command=submit_slurm_job(["x"],{**slurm,"account":"from_config"},job_name="exp",output_path="o",account="acct",dry_run=True)
@@ -115,19 +119,16 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(commands[2],["cmake","--install",build_path,"--prefix",install_path])
             commands.clear()
             cmake_build_and_install(run,source_path,build_path,install_path)
-            self.assertEqual([command[1] for command in commands],["--build","--install"])
+            self.assertEqual([command[1] for command in commands],["-S","--build","--install"])
             commands.clear()
             other_install_path=os.path.join(directory,"install_other")
             cmake_build_and_install(run,source_path,build_path,other_install_path)
-            self.assertEqual(len(commands),2)
-            self.assertTrue(os.path.isfile(os.path.join(other_install_path,"share/CMakeLists.txt")))
-            commands.clear()
-            cmake_build_and_install(run,source_path,build_path,install_path,configure_once=False)
             self.assertEqual(len(commands),3)
+            self.assertTrue(os.path.isfile(os.path.join(other_install_path,"share/CMakeLists.txt")))
             commands.clear()
             separate_install_path=os.path.join(directory,"install_separate")
             cmake_build(run,source_path,build_path,install_path)
-            self.assertEqual([command[1] for command in commands],["--build"])
+            self.assertEqual([command[1] for command in commands],["-S","--build"])
             self.assertFalse(os.path.exists(separate_install_path))
             cmake_install(run,build_path,separate_install_path)
             self.assertEqual(commands[-1],["cmake","--install",build_path,"--prefix",separate_install_path])
