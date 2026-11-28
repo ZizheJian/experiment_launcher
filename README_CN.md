@@ -57,8 +57,8 @@ from third_party.experiment_launcher.py_codes.experiment_launcher import cmake_b
 | `cmake_build(run,source_path,build_path,install_path,options=(),parallel=8)` | 配置并编译一个CMake项目，不安装。`run`接受一个参数列表并运行它。配置时把默认安装目录设为`install_path`。每次都重新配置，所以`options`里的值改了就会生效。以前给过、这次没给的选项仍留在`CMakeCache.txt`里 |
 | `cmake_install(run,build_path,install_path)` | 把`build_path`里编译好的程序装到`install_path`，用`--prefix`指定目录 |
 | `cmake_build_and_install(...)` | 依次调用`cmake_build`和`cmake_install`，参数和`cmake_build`相同，用于依赖库 |
-| `job_command_from_argv(argv=None,remove=("--submit",))` | 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，只去掉`remove`中的参数 |
-| `submit_slurm_job(command,slurm,*,job_name,output_path,account=None,environment=None,sbatch_options=(),dry_run=False)` | 把命令提交成单节点、单任务的作业，返回作业号。作业用`srun --cpu-bind=cores`运行命令，继承提交时的环境变量和当前目录。`environment`中的环境变量在运行前设置，`sbatch_options`是额外的sbatch选项。`output_path`是作业日志，可以用`%x`（作业名）和`%j`（作业号）。`dry_run`为`True`时不提交，返回sbatch命令 |
+| `job_command_from_argv()` | 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，只去掉`--submit`。parser要加`allow_abbrev=False`，否则`--sub`这样的缩写也会被当成`--submit`，又去不掉，作业会再提交一次自己 |
+| `submit_slurm_job(command,slurm,*,job_name,output_path,account=None,environment=None)` | 把命令提交成单节点、单任务的作业，打印作业号、命令和日志路径，返回作业号。`slurm`来自`load_experiment_config`，其中的`account`优先于`account`参数。作业用`srun --cpu-bind=cores`运行命令，继承提交时的环境变量和当前目录。`environment`中的环境变量在运行前设置。`output_path`是作业日志，可以用`%x`（作业名）和`%j`（作业号） |
 
 ## 用法
 
@@ -68,8 +68,7 @@ from third_party.experiment_launcher.py_codes.experiment_launcher import cmake_b
 config=load_experiment_config(resolve_config_path(arguments.config,config_directory),required_keys=("name","data_path"),optional_keys=("csv_path",),path_keys=("data_path","csv_path"),project_root=project_root)
 run=lambda command:run_command(command)
 if arguments.submit:
-    job_id=submit_slurm_job(job_command_from_argv(),config.slurm,job_name=name,output_path="results/slurm/%x-%j.out",account="my_account")
-    print(f"已提交作业{job_id}")
+    submit_slurm_job(job_command_from_argv(),config.slurm,job_name=name,output_path="results/slurm/%x-%j.out",account="my_account")
 else:
     if not arguments.no_build:
         cmake_build(run,source_path,build_path,default_install_path)

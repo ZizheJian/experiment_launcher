@@ -57,8 +57,8 @@ from third_party.experiment_launcher.py_codes.experiment_launcher import cmake_b
 | `cmake_build(run,source_path,build_path,install_path,options=(),parallel=8)` | Configures and builds a CMake project without installing it. `run` takes an argument list and runs it. Configuration sets the default install directory to `install_path`. The project is configured on every call, so changed values in `options` take effect. An option given before but left out now stays in `CMakeCache.txt` |
 | `cmake_install(run,build_path,install_path)` | Installs the programs built in `build_path` into `install_path`, passing `--prefix` |
 | `cmake_build_and_install(...)` | Calls `cmake_build` and then `cmake_install`, with the same arguments as `cmake_build`; used for dependencies |
-| `job_command_from_argv(argv=None,remove=("--submit",))` | The command a job runs: the current script under the current Python with the same arguments, minus those in `remove` |
-| `submit_slurm_job(command,slurm,*,job_name,output_path,account=None,environment=None,sbatch_options=(),dry_run=False)` | Submits the command as a single-node, single-task job and returns the job ID. The job runs the command with `srun --cpu-bind=cores` and inherits the environment variables and working directory of the submission. Variables in `environment` are set before the command runs, and `sbatch_options` adds sbatch options. `output_path` is the job log and may use `%x` (job name) and `%j` (job ID). With `dry_run`, nothing is submitted and the sbatch command is returned |
+| `job_command_from_argv()` | The command a job runs: the current script under the current Python with the same arguments, minus `--submit`. The parser must be created with `allow_abbrev=False`, because an abbreviation such as `--sub` would also mean `--submit` but stay in the command, and the job would submit itself again |
+| `submit_slurm_job(command,slurm,*,job_name,output_path,account=None,environment=None)` | Submits the command as a single-node, single-task job, prints the job ID, the command and the log path, and returns the job ID. `slurm` comes from `load_experiment_config`, and its `account` takes precedence over the `account` argument. The job runs the command with `srun --cpu-bind=cores` and inherits the environment variables and working directory of the submission. Variables in `environment` are set before the command runs. `output_path` is the job log and may use `%x` (job name) and `%j` (job ID) |
 
 ## Usage
 
@@ -68,8 +68,7 @@ A project's launch script usually looks like this:
 config=load_experiment_config(resolve_config_path(arguments.config,config_directory),required_keys=("name","data_path"),optional_keys=("csv_path",),path_keys=("data_path","csv_path"),project_root=project_root)
 run=lambda command:run_command(command)
 if arguments.submit:
-    job_id=submit_slurm_job(job_command_from_argv(),config.slurm,job_name=name,output_path="results/slurm/%x-%j.out",account="my_account")
-    print(f"Submitted job {job_id}")
+    submit_slurm_job(job_command_from_argv(),config.slurm,job_name=name,output_path="results/slurm/%x-%j.out",account="my_account")
 else:
     if not arguments.no_build:
         cmake_build(run,source_path,build_path,default_install_path)

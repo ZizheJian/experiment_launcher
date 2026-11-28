@@ -117,33 +117,28 @@ def cmake_build_and_install(run,source_path,build_path,install_path,options=(),p
     cmake_build(run,source_path,build_path,install_path,options,parallel)
     cmake_install(run,build_path,install_path)
 
-# 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，只去掉remove中的参数。
-# 例如在登录节点上运行python3 t1.py exp --no-build --submit，作业里运行python -u /path/t1.py exp --no-build
-def job_command_from_argv(argv=None,remove=("--submit",)):
-    argv=sys.argv if argv is None else argv
-    return [sys.executable,"-u",os.path.abspath(argv[0]),*(argument for argument in argv[1:] if argument not in remove)]
+# 作业里要运行的命令：用当前的Python重新运行当前脚本，参数照搬，只去掉--submit。
+# 例如在登录节点上运行python3 t1.py exp --no-build --submit，作业里运行python -u /path/t1.py exp --no-build。
+# t1的parser要加allow_abbrev=False，否则--sub这样的缩写也会被当成--submit，又去不掉，作业会再提交一次自己
+def job_command_from_argv():
+    return [sys.executable,"-u",os.path.abspath(sys.argv[0]),*(argument for argument in sys.argv[1:] if argument!="--submit")]
 
-# 把command提交成一个单节点、单任务的Slurm作业，返回作业号。slurm是配置里的资源，account是项目默认的账户，slurm中有account时以slurm为准。
-# 作业用srun运行命令并把线程绑到核上；environment中的环境变量在运行前设置；sbatch_options是额外的sbatch选项。
-# 作业继承提交时的环境变量和当前目录。output_path是作业日志，可以用%x（作业名）和%j（作业号），所在目录会自动创建。
-# dry_run为True时不提交，返回sbatch命令
-def submit_slurm_job(command,slurm,*,job_name,output_path,account=None,environment=None,sbatch_options=(),dry_run=False):
-    check_slurm(slurm,"slurm")
+# 把command提交成一个单节点、单任务的Slurm作业，打印并返回作业号。slurm是load_experiment_config检查过的资源，account是项目默认的账户，slurm中有account时以slurm为准。
+# 作业用srun运行命令并把线程绑到核上。srun不继承sbatch的--cpus-per-task，所以要再写一次。environment中的环境变量在运行前设置。
+# 作业继承提交时的环境变量和当前目录。output_path是作业日志，可以用%x（作业名）和%j（作业号），所在目录会自动创建
+def submit_slurm_job(command,slurm,*,job_name,output_path,account=None,environment=None):
     account=slurm.get("account",account)
     if not account:
         raise ValueError("没有指定Slurm账户：在slurm里写account，或者给account参数")
-    for name in (environment or {}):
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",name):
-            raise ValueError(f"环境变量名不合法：{name}")
-    script="".join(f"export {name}={shlex.quote(str(value))}\n" for name,value in (environment or {}).items())
-    script+=shlex.join(["srun","--ntasks=1",f"--cpus-per-task={slurm['cpus']}","--cpu-bind=cores",*map(str,command)])
-    sbatch_command=["sbatch","--parsable",f"--account={account}",f"--partition={slurm['partition']}","--nodes=1","--ntasks=1",f"--cpus-per-task={slurm['cpus']}",f"--time={slurm['time']}",f"--job-name={job_name}",f"--output={output_path}",*sbatch_options,f"--wrap={script}"]
-    if dry_run:
-        return sbatch_command
+    script="".join(f"export {name}={shlex.quote(value)}\n" for name,value in (environment or {}).items())
+    script+=shlex.join(["srun","--ntasks=1",f"--cpus-per-task={slurm['cpus']}","--cpu-bind=cores",*command])
+    output_path=str(output_path)
     output_directory=os.path.dirname(output_path)
     if output_directory:
         os.makedirs(output_directory,exist_ok=True)
-    result=subprocess.run(sbatch_command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    result=subprocess.run(["sbatch","--parsable",f"--account={account}",f"--partition={slurm['partition']}","--nodes=1","--ntasks=1",f"--cpus-per-task={slurm['cpus']}",f"--time={slurm['time']}",f"--job-name={job_name}",f"--output={output_path}",f"--wrap={script}"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     if result.returncode!=0:
         raise RuntimeError(f"sbatch提交失败：{result.stderr.strip()}")
-    return result.stdout.strip().split(";")[0]
+    job_id=result.stdout.strip().split(";")[0]
+    print(f"已提交作业{job_id}，作业运行{shlex.join(command)}，日志为{output_path.replace('%x',job_name).replace('%j',job_id)}")
+    return job_id

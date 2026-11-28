@@ -1,4 +1,5 @@
-import json,os,shlex,shutil,subprocess,sys,tempfile,unittest
+import contextlib,io,json,os,shlex,shutil,subprocess,sys,tempfile,unittest
+from unittest import mock
 sys.path.insert(0,os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),"py_codes"))
 from experiment_launcher import ExperimentConfig,cmake_build,cmake_build_and_install,cmake_install,job_command_from_argv,load_experiment_config,resolve_config_path,resolve_project_path,submit_slurm_job
 
@@ -82,21 +83,31 @@ class ConfigTest(unittest.TestCase):
 
 class CommandTest(unittest.TestCase):
     def test_job_command_from_argv(self):
-        command=job_command_from_argv(["t1.py","exp","--submit","--no-build"])
-        self.assertEqual(command,[sys.executable,"-u",os.path.abspath("t1.py"),"exp","--no-build"])
-        self.assertEqual(job_command_from_argv(["t1.py","exp","--submit"])[3:],["exp"])
+        with mock.patch.object(sys,"argv",["t1.py","exp","--submit","--no-build"]):
+            self.assertEqual(job_command_from_argv(),[sys.executable,"-u",os.path.abspath("t1.py"),"exp","--no-build"])
 
-    def test_submit_dry_run(self):
-        command=submit_slurm_job(["python","t1.py","my exp"],slurm,job_name="exp",output_path="logs/%x-%j.out",account="acct",environment={"OMP_PLACES":"cores"},sbatch_options=["--hint=nomultithread"],dry_run=True)
-        self.assertEqual(command[:10],["sbatch","--parsable","--account=acct","--partition=shared","--nodes=1","--ntasks=1","--cpus-per-task=64","--time=00:15:00","--job-name=exp","--output=logs/%x-%j.out"])
-        self.assertEqual(command[10],"--hint=nomultithread")
-        script=command[11].removeprefix("--wrap=")
-        self.assertEqual(script.splitlines()[0],"export OMP_PLACES=cores")
-        self.assertEqual(shlex.split(script.splitlines()[1]),["srun","--ntasks=1","--cpus-per-task=64","--cpu-bind=cores","python","t1.py","my exp"])
-        command=submit_slurm_job(["x"],{**slurm,"account":"from_config"},job_name="exp",output_path="o",account="acct",dry_run=True)
-        self.assertIn("--account=from_config",command)
-        with self.assertRaises(ValueError):
-            submit_slurm_job(["x"],slurm,job_name="exp",output_path="o",dry_run=True)
+    # 把subprocess.run换成假的，不真的提交，检查传给sbatch的命令、建好的日志目录和打印出的日志路径
+    def test_submit_slurm_job(self):
+        directory=tempfile.mkdtemp()
+        try:
+            output_path=os.path.join(directory,"logs/%x-%j.out")
+            submitted=subprocess.CompletedProcess([],0,"123;anvil\n","")
+            with mock.patch("subprocess.run",return_value=submitted) as run,contextlib.redirect_stdout(io.StringIO()) as printed:
+                job_id=submit_slurm_job(["python","t1.py","my exp"],slurm,job_name="exp",output_path=output_path,account="acct",environment={"OMP_PLACES":"cores"})
+                command=run.call_args.args[0]
+                submit_slurm_job(["x"],{**slurm,"account":"from_config"},job_name="exp",output_path=output_path,account="acct")
+                self.assertIn("--account=from_config",run.call_args.args[0])
+                with self.assertRaises(ValueError):
+                    submit_slurm_job(["x"],slurm,job_name="exp",output_path=output_path)
+            self.assertEqual(job_id,"123")
+            self.assertTrue(os.path.isdir(os.path.join(directory,"logs")))
+            self.assertEqual(command[:-1],["sbatch","--parsable","--account=acct","--partition=shared","--nodes=1","--ntasks=1","--cpus-per-task=64","--time=00:15:00","--job-name=exp",f"--output={output_path}"])
+            script=command[-1].removeprefix("--wrap=")
+            self.assertEqual(script.splitlines()[0],"export OMP_PLACES=cores")
+            self.assertEqual(shlex.split(script.splitlines()[1]),["srun","--ntasks=1","--cpus-per-task=64","--cpu-bind=cores","python","t1.py","my exp"])
+            self.assertIn(os.path.join(directory,"logs/exp-123.out"),printed.getvalue())
+        finally:
+            shutil.rmtree(directory)
 
     @unittest.skipIf(shutil.which("cmake") is None,"没有cmake")
     def test_cmake_build_and_install(self):
